@@ -2,7 +2,7 @@
 
 Do the Four Factors (shooting, turnovers, rebounding, free throws) carry the same weight in NCAA Division I men's basketball wins in the NIL/transfer-portal era (2022–2025) as before (2016–2019)?
 
-Course project for ECO 415, Econometrics I (Fall 2026), by Jack Colyer.
+Course project for ECO 415, Econometrics I (Fall 2026), by Jack Colyer. **Paper:** [paper/Colyer_ECO415_Four_Factors_NIL_F26.pdf](paper/Colyer_ECO415_Four_Factors_NIL_F26.pdf)
 
 ## Headline results
 
