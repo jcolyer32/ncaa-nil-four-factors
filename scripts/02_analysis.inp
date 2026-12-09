@@ -1,0 +1,199 @@
+# 02_analysis.inp -- ECO 415 course project
+# Are wins made the same way in the NIL era? Four Factors, NCAA D1 men's basketball
+# Pre-NIL era: 2016-2019 seasons   NIL/portal era: 2022-2025 seasons
+# Outcome: winpct = win % vs D1 opponents BEFORE the NCAA tournament (all seasons measured alike)
+# winpct_all = season-end win % (the original outcome), reported as a comparison column
+#
+# Open in gretl (File > Script files > Open) and run, or: gretlcli -b 02_analysis.inp
+# Text output is saved to output/tables/results_log.txt (paths are relative to ROOT)
+
+set verbose off
+
+# >>> EDIT THIS ONE LINE to the project folder on your Mac, e.g. "/Users/jack/gretl/ECO415_NCAAM_NIL"
+set workdir "/path/to/ncaa-nil-four-factors"
+
+open "data/clean/ncaam_panel.csv" --quiet
+
+# ---------- variables ----------
+list OFF = efg_o tov_o orb_o ftr_o          # offense: shoot, protect ball, crash glass, get to line
+list DEF = efg_d tov_d orb_d ftr_d          # defense: opponent versions (tov_d = turnovers forced)
+list XRAW = OFF DEF                         # raw factors (used for summary stats)
+
+# Center each factor at its full-sample mean: c_efg_o = efg_o - mean(efg_o), etc.
+# Slopes are unchanged; the intercept and the nil coefficient now describe an
+# AVERAGE team instead of an impossible team with every factor equal to zero.
+list X = null
+loop foreach i XRAW
+    series c_$i = $i - mean($i)
+    list X += c_$i
+endloop
+
+list XN = null                              # centered factor x NIL-era interactions
+loop foreach i XRAW
+    series n_$i = c_$i * nil
+    list XN += n_$i
+endloop
+
+list CONF = dummify(conf)                   # conference dummies (drops one base conference)
+
+outfile "output/tables/results_log.txt"
+
+    print "===== Summary statistics by era (0 = 2016-19, 1 = 2022-25) ====="
+    smpl nil == 0 --restrict
+    summary winpct XRAW --simple
+    smpl full
+    smpl nil == 1 --restrict
+    summary winpct XRAW --simple
+    smpl full
+
+    print "===== (1) Pooled: win % on the Four Factors ====="
+    m1 <- ols winpct const X --cluster=team_id
+
+    print "===== (2) Add NIL-era shift and conference dummies ====="
+    m2 <- ols winpct const X nil CONF --cluster=team_id
+
+    print "===== (3) Full model: let every factor's weight change in the NIL era ====="
+    m3 <- ols winpct const X nil XN CONF --cluster=team_id
+
+    print "Joint test: all 8 factor x NIL interactions = 0 (wins made the same way?)"
+    omit XN --test-only
+
+    print "Joint test: offense interactions only"
+    omit n_efg_o n_tov_o n_orb_o n_ftr_o --test-only
+
+    print "Joint test: defense interactions only"
+    omit n_efg_d n_tov_d n_orb_d n_ftr_d --test-only
+
+    print "===== (4) Sensitivity: drop the 2024 season ====="
+    smpl no_postseason == 0 --restrict
+    m4 <- ols winpct const X nil XN CONF --cluster=team_id
+    omit XN --test-only
+    print "Model 4, offense interactions only"
+    omit n_efg_o n_tov_o n_orb_o n_ftr_o --test-only
+    print "Model 4, defense interactions only"
+    omit n_efg_d n_tov_d n_orb_d n_ftr_d --test-only
+    smpl full
+
+    print "===== (5) Original outcome: season-end win % (includes NCAA tournament games) ====="
+    m7 <- ols winpct_all const X nil XN CONF --cluster=team_id
+    omit XN --test-only
+
+    print "===== Leave-one-season-out: model 3 re-estimated dropping each season in turn ====="
+    printf "\n%-8s %6s %10s %10s %10s %10s %10s\n", "Dropped", "N", "F(8)", "p-value", "n_ftr_o", "n_tov_d", "nil"
+    matrix yrs = {2016, 2017, 2018, 2019, 2022, 2023, 2024, 2025}
+    loop j = 1..8
+        smpl year != yrs[j] --restrict
+        ols winpct const X nil XN CONF --cluster=team_id --quiet
+        scalar bf = $coeff(n_ftr_o)
+        scalar bt = $coeff(n_tov_d)
+        scalar bn = $coeff(nil)
+        scalar nn = $nobs
+        omit XN --test-only --silent
+        printf "%-8d %6d %10.2f %10.4f %10.3f %10.3f %10.3f\n", yrs[j], nn, $test, $pvalue, bf, bt, bn
+        smpl full
+    endloop
+
+    print "===== Separate regressions by era (for comparing weights side by side) ====="
+    smpl nil == 0 --restrict
+    m5 <- ols winpct const X CONF --cluster=team_id
+    smpl full
+    smpl nil == 1 --restrict
+    m6 <- ols winpct const X CONF --cluster=team_id
+    smpl full
+
+    print "===== Era gap for real team profiles (from model 3) ====="
+    print "Predicted win % in NIL era minus pre-NIL era, holding the team's Four Factors fixed"
+    print "gap = b_nil + sum_k b_(n_k) * (team factor k - sample mean of factor k)"
+    ols winpct const X nil XN CONF --cluster=team_id --quiet
+    matrix b = $coeff
+    matrix V = $vcv
+    scalar K = nelem(X)
+    scalar pnil = 2 + K                      # coefficient order: const, X (K), nil, XN (K), CONF
+    strings who = defarray("Average D1 team", "Houston 2025", "Duke 2025", "Purdue 2024", "Virginia 2019", "Saint Mary's 2019")
+    strings tnames = defarray("", "Houston", "Duke", "Purdue", "Virginia", "Saint Mary's")
+    matrix tyears = {0, 2025, 2025, 2024, 2019, 2019}
+    printf "\n%-20s %8s %8s %18s\n", "Profile", "gap", "se", "95% CI"
+    loop j = 1..nelem(who)
+        matrix a = zeros(nelem(b), 1)
+        a[pnil] = 1
+        if j > 1
+            smpl team == tnames[j] && year == tyears[j] --restrict
+            k = 0
+            loop foreach i X
+                k++
+                a[pnil + k] = mean($i)       # centered value = team's distance from the average
+            endloop
+            smpl full
+        endif
+        scalar g = a'b
+        scalar se = sqrt(qform(a', V))
+        printf "%-20s %8.2f %8.2f    [%6.2f, %6.2f]\n", who[j], g, se, g - 1.96*se, g + 1.96*se
+    endloop
+
+end outfile
+
+# ---------- Table 1: coefficients (robust SEs clustered by team) as CSV ----------
+# (gretl's GUI "model table" also works if you prefer: run models, then Add to model table)
+list L1 = X
+list L2 = X nil
+list L3 = X nil XN
+list ALL = X nil XN
+matrix TAB = mshape(NA, nelem(ALL) + 2, 10)
+
+loop k = 1..5
+    if k == 1
+        ols winpct const L1 --cluster=team_id --quiet
+        list LK = L1
+    elif k == 2
+        ols winpct const L2 CONF --cluster=team_id --quiet
+        list LK = L2
+    elif k == 3
+        ols winpct const L3 CONF --cluster=team_id --quiet
+        list LK = L3
+    elif k == 4
+        smpl no_postseason == 0 --restrict          # model 4: drop 2024
+        ols winpct const L3 CONF --cluster=team_id --quiet
+        list LK = L3
+    else
+        ols winpct_all const L3 CONF --cluster=team_id --quiet   # model 5: season-end outcome
+        list LK = L3
+    endif
+    r = 0
+    loop foreach i ALL
+        r++
+        if inlist(LK, $i) > 0
+            TAB[r, 2*k-1] = $coeff($i)
+            TAB[r, 2*k]   = $stderr($i)
+        endif
+    endloop
+    TAB[r+1, 2*k-1] = $nobs
+    TAB[r+2, 2*k-1] = $rsq
+    smpl full
+endloop
+
+outfile "output/tables/table1_main.csv"
+    printf "variable,m1_coef,m1_se,m2_coef,m2_se,m3_coef,m3_se,m4_no2024_coef,m4_no2024_se,m5_seasonend_coef,m5_seasonend_se\n"
+    r = 0
+    loop foreach i ALL
+        r++
+        printf "%s", "$i"
+        loop c = 1..10
+            if ok(TAB[r,c])
+                printf ",%.4f", TAB[r,c]
+            else
+                printf ","
+            endif
+        endloop
+        printf "\n"
+    endloop
+    printf "N,%d,,%d,,%d,,%d,,%d,\n", TAB[r+1,1], TAB[r+1,3], TAB[r+1,5], TAB[r+1,7], TAB[r+1,9]
+    printf "R-squared,%.3f,,%.3f,,%.3f,,%.3f,,%.3f,\n", TAB[r+2,1], TAB[r+2,3], TAB[r+2,5], TAB[r+2,7], TAB[r+2,9]
+    printf "Conference dummies,no,,yes,,yes,,yes,,yes,\n"
+    printf "Seasons,2016-19 and 2022-25,,same,,same,,drops 2024,,same as (3),\n"
+    printf "Outcome,pre-tournament,,pre-tournament,,pre-tournament,,pre-tournament,,season-end,\n"
+end outfile
+
+# ---------- figure: win % vs offensive eFG% by era ----------
+gnuplot winpct efg_o nil --dummy --output="output/figures/fig1_winpct_efg_by_era.png"
+
+print "Done. See output/tables and output/figures."
